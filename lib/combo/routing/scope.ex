@@ -1,8 +1,11 @@
 defmodule Combo.Routing.Scope do
   @moduledoc false
 
+  alias Combo.Routing.NestingStack
   alias Combo.Routing.Utils
   alias Combo.Utils.ModuleAttribute
+
+  @scopes :combo_routing_scopes
 
   @struct_keys [:path, :path_info, :module, :as, :pipes, :private, :assigns, :log]
   @enforce_keys @struct_keys
@@ -32,7 +35,7 @@ defmodule Combo.Routing.Scope do
       log: :debug
     }
 
-    ModuleAttribute.put(module, :combo_routing_scopes, [scope])
+    ModuleAttribute.put(module, @scopes, [scope])
   end
 
   @doc false
@@ -43,30 +46,16 @@ defmodule Combo.Routing.Scope do
       end
 
     quote do
+      NestingStack.push(__MODULE__, :scope)
       unquote(__MODULE__).__push_scope__(__MODULE__, unquote(scope))
 
       try do
         unquote(block)
       after
         unquote(__MODULE__).__pop_scope__(__MODULE__)
+        NestingStack.pop(__MODULE__)
       end
     end
-  end
-
-  @doc false
-  def add_pipe_through(router, new_pipes) do
-    %{pipes: pipes} = get_top_scope(router)
-    new_pipes = List.wrap(new_pipes)
-
-    if pipe = Enum.find(new_pipes, &(&1 in pipes)) do
-      raise ArgumentError,
-            "duplicate pipe_through for #{inspect(pipe)}. " <>
-              "A plug can only be used once inside a scoped pipe_through"
-    end
-
-    ModuleAttribute.update(router, :combo_routing_scopes, fn [top | rest] ->
-      [%{top | pipes: pipes ++ new_pipes} | rest]
-    end)
   end
 
   def __build_scope__(router, args) do
@@ -140,11 +129,11 @@ defmodule Combo.Routing.Scope do
   end
 
   def __push_scope__(router, scope) do
-    ModuleAttribute.update(router, :combo_routing_scopes, fn scopes -> [scope | scopes] end)
+    ModuleAttribute.update(router, @scopes, fn scopes -> [scope | scopes] end)
   end
 
   def __pop_scope__(router) do
-    ModuleAttribute.update(router, :combo_routing_scopes, fn [_top | scopes] -> scopes end)
+    ModuleAttribute.update(router, @scopes, fn [_top | scopes] -> scopes end)
   end
 
   @doc false
@@ -156,7 +145,43 @@ defmodule Combo.Routing.Scope do
   @doc false
   def get_top_scope(router) do
     router
-    |> ModuleAttribute.get(:combo_routing_scopes)
+    |> ModuleAttribute.get(@scopes)
     |> hd()
+  end
+
+  @doc false
+  def add_pipe_through(pipes, caller) do
+    pipes = Utils.expand_plug_opts(pipes, caller)
+
+    quote do
+      unquote(__MODULE__).__add_pipe_through__(
+        __MODULE__,
+        unquote(pipes),
+        unquote(Macro.escape(caller))
+      )
+    end
+  end
+
+  @doc false
+  def __add_pipe_through__(module, new_pipes, caller) do
+    if not (NestingStack.current(module) == :scope) do
+      raise CompileError,
+        file: caller.file,
+        line: caller.line,
+        description: "expected pipe_through to be defined inside a scope"
+    end
+
+    %{pipes: pipes} = get_top_scope(module)
+    new_pipes = List.wrap(new_pipes)
+
+    if pipe = Enum.find(new_pipes, &(&1 in pipes)) do
+      raise ArgumentError,
+            "duplicate pipe_through for #{inspect(pipe)}. " <>
+              "A pipe can only be used once inside a pipe_through"
+    end
+
+    ModuleAttribute.update(module, @scopes, fn [top | rest] ->
+      [%{top | pipes: pipes ++ new_pipes} | rest]
+    end)
   end
 end

@@ -2,23 +2,23 @@ defmodule Combo.Routing.Utils do
   @moduledoc false
 
   def expand_plug_and_opts(plug, opts, caller) do
-    runtime? = Combo.plug_init_mode() == :runtime
+    {expand_plug(plug, caller), expand_plug_opts(opts, caller)}
+  end
 
-    plug =
-      if runtime? do
-        expand_alias(plug, caller)
-      else
-        plug
-      end
+  def expand_plug(plug, caller) do
+    if Combo.plug_init_mode() == :runtime do
+      expand_alias(plug, caller)
+    else
+      plug
+    end
+  end
 
-    opts =
-      if runtime? and Macro.quoted_literal?(opts) do
-        Macro.prewalk(opts, &expand_alias(&1, caller))
-      else
-        opts
-      end
-
-    {plug, opts}
+  def expand_plug_opts(opts, caller) do
+    if Combo.plug_init_mode() == :runtime and Macro.quoted_literal?(opts) do
+      Macro.prewalk(opts, &expand_alias(&1, caller))
+    else
+      opts
+    end
   end
 
   def expand_alias({:__aliases__, _, _} = alias, env),

@@ -1,0 +1,440 @@
+#+TITLE: Combo 设计文档
+
+#+begin_note
+这是由 Emacs 的 org-mode 所编写的文档。
+
+格式偏好：
+- title 下没有空行。
+- source block 中不缩进两个空格。
+#+end_note
+
+* Routing
+Combo 负责验证 DSL 声明本身的合法性，而不是维护整个模块在后续编译过程中的合法性。
+
+** 声明位置
+路由声明同时受两种上下文约束：Elixir 的词法环境决定声明是否位于模块体内，路由 DSL 的嵌套关系决定当前位置允许哪种声明。
+
+下表是 DSL 的设计约定：
+| 声明         | 模块顶层 | Pipeline 内 | Scope 内 | 函数体内 | 宏体内直接声明 |
+|--------------+----------+-------------+----------+----------+----------------|
+| =pipeline=     | 🟢       | ⛔          | ⛔       | ⛔       | ⛔             |
+| =plug=         | ⛔       | 🟢          | ⛔       | ⛔       | ⛔             |
+| =scope=        | 🟢       | ⛔          | 🟢       | ⛔       | ⛔             |
+| =pipe_through= | ⛔       | ⛔          | 🟢       | ⛔       | ⛔             |
+
+允许：🟢
+禁止：⛔
+
+** Pipeline
+~pipeline(name, block)~ 把一组 Plug 编译成 Router 中同名的公开二元函数 ~name/2~。
+
+- =pipeline/2= 负责定义函数。
+- =pipe_through/1= 负责在 Scope 中选用它，仅仅声明 Pipeline 不会让请求自动经过它。
+
+示例代码：
+#+begin_src elixir
+defmodule MyRouter do
+  use Combo.Router
+
+  # 1. 声明 :browser pipeline
+  pipeline :browser do
+    plug Plug.Head
+  end
+
+  scope "/" do
+    # 2. 在 scope 中使用 :browser
+    pipe_through :browser
+    get "/", PageController, :index
+  end
+end
+#+end_src
+
+*** 检查分为两个阶段
+考虑下面的声明：
+
+#+begin_src elixir
+for name <- [:browser, :api] do
+  pipeline name do
+    plug Plug.Head
+  end
+end
+#+end_src
+
+宏展开时，=name= 是变量的 AST。此时调用 =is_atom/1= 之类的检查，并不能准确地获得 =name= 的实际表达的值。
+等模块体执行时，循环才依次给出 =:browser= 和 =:api= 这样的值。反过来，如果声明写在函数体里，Combo 必须在编译函数时报告位置错误，不能等到函数被调用。
+
+因此，=__validate_pipeline__!/3= 分两个阶段工作。两个阶段都发生在模块编译期间：
+1. =:macro_expansion= 检查模块、函数、宏的上下文（P01–P02）。
+2. =:module_body_evaluation= 依次检查 DSL 嵌套位置（P03–P04）、名称（P05–P06）、重复声明（P07）、本地定义（P08–P09）和导入（P10–P11）。
+
+名称表达式在模块体中只求值一次。校验、注册和函数生成共用该值。位置检查优先于名称检查，指的是校验顺序；进入第二阶段之前，名称表达式已经求值。如果表达式本身抛出异常，Combo 尚未开始第二阶段校验。
+
+*** 检查顺序
+按照 PN 的编号来逐个检查。
+
+*** 声明位置（P01–P04）
+- P01 :: 禁止在模块外声明
+  #+begin_src elixir
+  import Combo.Router
+
+  pipeline :browser do
+  end
+  #+end_src
+
+- P02 :: 禁止在函数（=def= 、=defp=）或宏（=defmacro、==defmacrop= ）内直接声明
+  #+begin_src elixir
+  def foo do
+    pipeline :browser do
+    end
+  end
+  #+end_src
+
+- P03 :: 禁止在另一个 Pipeline 内声明
+  #+begin_src elixir
+  pipeline :browser do
+    pipeline :api do
+    end
+  end
+  #+end_src
+
+- P04 :: 禁止在 Scope 内声明
+  #+begin_src elixir
+  scope "/admin" do
+    pipeline :browser do
+    end
+  end
+  #+end_src
+
+**** 直接在宏内声明 vs. 通过宏生成声明
+下面的宏在编译自身时就要展开 =pipeline/2= ，违反 P02：
+#+begin_src elixir
+  defmacro build_pipeline do
+    pipeline :browser do
+      plug Plug.Head
+    end
+  end
+#+end_src
+
+下面的宏返回 AST。调用者在模块顶层展开它时，声明合法：
+#+begin_src elixir
+  defmodule MyMacros do
+    defmacro build_pipeline do
+      quote do
+        pipeline :browser do
+          plug Plug.Head
+        end
+      end
+    end
+  end
+
+  defmodule MyRouter do
+    use Combo.Router
+    import MyMacros
+
+    build_pipeline()
+  end
+#+end_src
+
+如果把 =build_pipeline()= 移入另一个 Pipeline 或 Scope，仍然违反 P03 或 P04。决定合法性的是声明实际展开和执行的上下文，而不是返回这段AST 的宏定义在哪里。
+
+*** 名称（P05–P06）
+- P05 :: 名称表达式的值必须是 atom。可以使用字面量、变量、模块属性或其他表达式。
+  #+begin_src elixir
+  # 字面量
+  pipeline :browser do
+  end
+
+  # 变量
+  name = :browser
+  pipeline name do
+  end
+
+  # 模块属性
+  @name :browser
+  pipeline @name do
+  end
+  #+end_src
+
+- P06 :: 名称表达式的值需要为合法的函数名，因为之后这个名称会作为生成的函数的名称。
+  当前的检测方法为 ~Macro.classify_atom(name) == :identifier~：
+  - 允许 =:browser=、=:_browser=、=:browser?=、=:browser!=，不额外排除 =nil=、=true=、=false=。
+  - 拒绝 =:Browser=、=:"some-name"=、=:+= 和模块别名等非标识符。
+
+  Combo 不维护保留字列表，不自行解析函数调用语法，也不尝试复刻编译器的全部限制。
+
+*** 重复声明（P07）
+- P07 :: 禁止声明同名 Pipeline
+  #+begin_src elixir
+  pipeline :browser do
+  end
+
+  pipeline :browser do
+  end
+  #+end_src
+
+#+begin_note
+重复声明优先于函数冲突。
+第一次声明既登记了 Pipeline 名称，又定义了 =browser/2= 。如果先查本地函数，第二次声明就会被误报为普通函数冲突。P07 因此先检查已经登记的 Pipeline，并将错误定位到第二次声明。两个声明内容相同或都为空也不例外。
+#+end_note
+
+*** 名称冲突
+由于：
+#+begin_src elixir
+pipeline :browser do
+end
+#+end_src
+
+最终会生成：
+#+begin_src elixir
+def browser(conn, opts) do
+  # ...
+end
+#+end_src
+
+所以需要判断 ~{name, 2}~ 是否与当前环境冲突。
+
+- P08 :: 与已有本地定义的函数（def、defp）或宏（defmacro、defmacrop）冲突
+  #+begin_src elixir
+  def browser(conn, _opts), do: conn
+
+  pipeline :browser do
+  end
+  #+end_src
+
+- P09 :: 与已有默认参数生成的函数冲突
+  #+begin_src elixir
+  # 虽然显式定义的是 browser/3，但默认参数也会生成 browser/2
+  def browser(conn, opts \\ [], extra \\ []), do: conn
+
+  pipeline :browser do
+  end
+  #+end_src
+
+- P10 :: 与导入的函数冲突
+  #+begin_src elixir
+  import Combo.Conn, only: [accepts: 2]
+
+  pipeline :accepts do
+  end
+  #+end_src
+
+- P11 :: 与导入的宏冲突
+  #+begin_src elixir
+  # 当前环境默认导入 Kernel.raise/2
+
+  pipeline :raise do
+  end
+  #+end_src
+
+*** 名称冲突（由 Elixir 编译器检查，Combo 不做处理）
+pipeline 声明之后，如果再定义同名的函数或宏，应该怎么处理？
+
+**** 当前的行为
+假设首先声明：
+#+begin_src elixir
+pipeline :browser do
+end
+#+end_src
+
+随后定义同名的二元函数或宏：
+| 后续定义            | 编译结果 | Elixir 的处理 |
+|---------------------+----------+---------------|
+| def browser/2       | 成功     | Warning       |
+| defp browser/2      | 失败     | CompileError  |
+| defmacro browser/2  | 失败     | CompileError  |
+| defmacrop browser/2 | 失败     | CompileError  |
+
+***** def 的情况
+#+begin_src elixir
+pipeline :browser do
+end
+
+def browser(conn, _opts), do: conn
+#+end_src
+
+Elixir 产生警告：
+#+begin_src plain
+this clause for browser/2 cannot match because a previous clause at line 3 always matches
+#+end_src
+
+因为 pipeline 已经生成了一个公开函数：
+#+begin_src elixir
+def browser(conn, _opts) do
+  # ...
+end
+#+end_src
+
+Elixir 将后续定义理解为同一个函数的另一个子句，而不是重复定义。
+
+***** defp、defmacro、defmacrop 的情况
+Elixir 直接拒绝编译：
+
+#+begin_src plain
+defp browser/2 already defined as def
+#+end_src
+
+#+begin_src plain
+defmacro browser/2 already defined as def
+#+end_src
+
+#+begin_src plain
+defmacrop browser/2 already defined as def
+#+end_src
+
+**** 是否应该由 Combo 主动处理？
+目前存在一个不对称的行为：
+#+begin_src elixir
+def browser(conn, _opts), do: conn
+
+pipeline :browser do
+end
+#+end_src
+
+Combo 主动抛出 CompileError。
+
+反过来：
+#+begin_src elixir
+pipeline :browser do
+end
+
+def browser(conn, _opts), do: conn
+#+end_src
+
+从 DSL 一致性的角度来看，确实不够完美。
+
+但如果要消除这种不对称，Combo 就需要引入额外的机制，例如 ~@on_definition~，监听 Router 中后续的函数和宏定义。这意味着：
+- 需要检查 Router 中每一个后续定义。
+- 需要区分 Pipeline 自己生成的函数和用户定义的函数。
+- 需要考虑其他宏生成的函数。
+- 需要处理默认参数等特殊情况。
+- 增加编译期状态管理的复杂度。
+
+仅仅为了将一个 Warning 提升为 CompileError，并不值得。
+
+**** 将“不做”合理化
+最开始提到“Combo 负责验证 DSL 声明本身的合法性，而不是维护整个模块在后续编译过程中的合法性。”
+
+#+begin_src elixir
+def browser(conn, _opts), do: conn
+
+pipeline :browser do
+end
+#+end_src
+
+发生错误时，正在执行的是 ~pipeline/2~ 声明，因此 Combo 有责任检查。
+
+而：
+
+#+begin_src elixir
+pipeline :browser do
+end
+
+def browser(conn, _opts), do: conn
+#+end_src
+
+发生冲突时，正在执行的是 Elixir 的 ~def/2~，因此交给 Elixir 编译器处理。
+
+这样的职责划分也能自然地解释为什么两个方向的行为不完全对称。
+
+*** 错误信息
+Combo 主动拒绝声明时抛出 =CompileError= ，文件和行号取自调用位置。宏展开阶段使用 =Macro.to_string/1= 展示尚未求值的名称表达式；模块体执行阶段使用 =inspect/1= 展示实际值。
+
+#+begin_example
+cannot declare pipeline :browser because it must be declared at the module root
+cannot declare pipeline "browser" because its name is not an atom
+cannot declare pipeline :Browser because its name is not a valid identifier
+cannot declare pipeline :browser because it is already declared
+cannot declare pipeline :browser because browser/2 is already defined in MyRouter
+cannot declare pipeline :accepts because accepts/2 is already imported from Combo.Conn
+cannot declare pipeline :raise because raise/2 is already imported from Kernel
+#+end_example
+
+** 测试约定
+Routing 作为一个整体使用。声明规则和跨 DSL 的交互测试统一放在 [[file:test/combo/routing_test.exs][routing_test.exs]]，不随内部模块拆分。
+
+*** 按测试意图分组
+
+| describe               | 主要问题                 | 示例                         |
+|------------------------+--------------------------+------------------------------|
+| =pipeline/2 validation=  | 什么声明合法？           | 同名不同元数是否允许         |
+| =pipeline/2 compilation= | 声明如何求值并生成函数？ | 名称表达式是否只求值一次     |
+| =pipeline/2 execution=   | 生成的函数如何处理请求？ | 空 Pipeline 是否原样返回连接 |
+
+校验测试按检查顺序组织，允许和拒绝的边界用例放在一起。空 Pipeline 的执行测试已经覆盖声明和编译成功，不再为前两个阶段各写一遍。
+
+*** 选择用例与断言
+
+- 测试名称描述行为。校验用例优先使用 =rejects= 和 =allows= ，不重复 =describe= 已经说明的对象。
+- 独立验证各项规则，不穷举彼此独立的组合。名称类型与表达式求值分开测试；若两项规则的优先级本身是约定，则让同一声明同时违反两条规则。已修复的交互问题可单独保留回归测试。
+- 测试 Combo 承诺的行为，不重复测试 Elixir 编译器自身的警告或错误。
+- 通常直接使用 =defmodule= ，需要独立模块名时使用测试上下文提供的 =module.()= 。验证模块外声明、源码位置，或参数化生成多种定义时，可使用 =Code.compile_string/1= 或 =Code.compile_string/2= 。
+- 用 =assert_raise= 获取异常，再精确比较 =error.description= 。文件名和行号分别按需断言。P07 关心第二次声明的行号，不必重复验证文件名，也不依赖测试文件中的固定行号偏移。
+
+** 实现索引
+- [[file:lib/combo/router.ex][Combo.Router]]：用户调用的 DSL 入口。
+- [[file:lib/combo/routing/pipeline.ex][Combo.Routing.Pipeline]]：分阶段校验、收集 Plug 和生成函数。
+- [[file:lib/combo/routing/nesting_stack.ex][Combo.Routing.NestingStack]]：记录当前路由声明的嵌套位置。
+- [[file:lib/combo/routing/scope.ex][Combo.Routing.Scope]]：管理 Scope 上下文与选用的 Pipeline。
+
+* TODO
+** 编译与执行（P13）
+
+声明通过校验后，Router 进入 Pipeline 上下文，登记名称并开始收集 Plug。执行声明块后，=Plug.Builder.compile/3= 生成函数体。无论编译成功还是抛出异常，=after= 都会清理当前 Plug 列表并弹出嵌套栈，避免后续声明继承上一个 Pipeline 的上下文。
+
+P13 允许空 Pipeline。没有 Plug 时，生成的函数原样返回传入的连接：
+
+#+begin_src elixir
+  pipeline :browser do
+  end
+
+  # 调用约定：MyRouter.browser(conn, []) == conn
+#+end_src
+* 测试（待整理）
+#+begin_src markdown
+### 测试描述偏好
+
+测试名称描述 DSL 允许或拒绝的行为。负向用例优先用 `rejects`，正向用例优先用 `allows`，避免用 `raises` 描述报错方式。`describe` 已明确测试对象时，`test` 中不重复该名称，除非需要区分嵌套关系。
+
+例如，在 `describe "pipeline/2"` 下：
+
+- `rejects declarations outside a module`
+- `rejects declarations inside a function`
+- `rejects declarations inside another pipeline`
+- `allows empty pipelines`
+
+### 编译错误断言偏好
+
+验证 Combo 主动抛出的 `CompileError` 时，优先用 `assert_raise` 获取异常，再用 `==` 精确比较 `error.description`，不使用正则表达式匹配部分文案。需要验证源码位置时，单独断言 `error.file` 和 `error.line`。
+
+例如，P03 应明确验证被拒绝的是内层 `:api`，而不是外层 `:browser`：
+
+```elixir
+assert error.description ==
+         "cannot declare pipeline :api because it must be declared at the module root"
+```
+
+### 测试源码的编写方式
+
+根据测试目的选择写法，不强求所有用例使用同一种形式：
+
+- 验证声明是否合法或错误描述是否准确时，优先直接使用 `defmodule`。
+- 验证模块外声明或错误的文件名、行号时，使用 `Code.compile_string/2`，显式指定文件名，并按源码字符串中的行号断言。避免用 `__ENV__.line` 加减固定偏移量，让断言依赖测试文件的排版。
+
+例如，P07 需要确认错误指向第二次声明，因此使用 `Code.compile_string/2`。
+
+### 测试用例选择偏好
+
+独立验证各项规则，避免穷举彼此独立的行为组合。仅当行为之间存在特殊交互，或需要防止已修复的问题再次出现时，才补充组合测试。
+
+例如，名称类型校验和名称表达式求值分别测试即可，不必针对字面量、变量和模块属性重复验证每条名称规则。若要验证声明位置错误优先于名称错误，则应让同一声明同时违反两条规则。
+
+### 测试组织
+
+按测试意图分组，不按正向、负向划分：
+
+- `pipeline/2 validation`：哪些声明合法？按 `__validate_pipeline__!/3` 的检查顺序排列，包含允许和拒绝的边界用例。
+- `pipeline/2 compilation`：声明如何求值并生成函数？例如，变量和模块属性能否作为名称，名称表达式是否只求值一次。
+- `pipeline/2 execution`：生成的函数如何处理请求？例如，Plug 的执行顺序和中止行为。
+
+将 Routing 作为一个整体测试。`pipeline`、`plug`、`scope` 和 `pipe_through` 的声明及交互测试统一放在 `test/combo/routing_test.exs`，按 DSL 行为分组，不按内部实现模块拆分。分别覆盖 `def`、`defp`、`defmacro`、`defmacrop`，并验证宏生成的声明在根级别和嵌套上下文中的行为。
+#+end_src

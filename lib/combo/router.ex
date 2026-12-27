@@ -245,8 +245,7 @@ defmodule Combo.Router do
   """
 
   alias Combo.Router.Helpers
-  alias Combo.Routing.{Pipeline, Scope, Route, Utils}
-  alias Combo.Utils.ModuleAttribute
+  alias Combo.Routing.{NestingStack, Scope, Pipeline, Route, Utils}
 
   @http_methods [:get, :post, :put, :patch, :delete, :options, :connect, :trace, :head]
 
@@ -261,8 +260,9 @@ defmodule Combo.Router do
 
   defp prelude do
     quote do
-      Pipeline.setup(__MODULE__)
+      NestingStack.setup(__MODULE__)
       Scope.setup(__MODULE__)
+      Pipeline.setup(__MODULE__)
       Route.setup(__MODULE__)
 
       @before_compile unquote(__MODULE__)
@@ -532,49 +532,6 @@ defmodule Combo.Router do
     end
   end
 
-  # Pipeline #
-
-  @doc """
-  Defines a pipeline, which is a named collection of plugs.
-
-  > Pipelines must be defined at the root of router.
-
-  ## Examples
-
-      pipeline :api do
-        plug :put_current_user
-        plug :dispatch
-      end
-
-  A scope can use this pipeline as:
-
-      scope "/" do
-        pipe_through :api
-      end
-
-  See `pipe_through/1` for more information.
-  """
-  defmacro pipeline(name, [do: block] = _do_block) when is_atom(name) do
-    with imports = __CALLER__.macros ++ __CALLER__.functions,
-         {mod, _} <- Enum.find(imports, fn {_, imports} -> {name, 2} in imports end) do
-      raise ArgumentError,
-            "cannot define pipeline named #{inspect(name)} " <>
-              "because there is an import from #{inspect(mod)} with the same name"
-    end
-
-    Pipeline.add_pipeline(name, block)
-  end
-
-  @doc """
-  Adds a plug into a pipeline.
-
-  See `pipeline/2` for more information.
-  """
-  defmacro plug(plug, opts \\ []) do
-    {plug, opts} = Utils.expand_plug_and_opts(plug, opts, __CALLER__)
-    Pipeline.add_plug(plug, opts)
-  end
-
   # Scope #
 
   @doc """
@@ -708,20 +665,7 @@ defmodule Combo.Router do
 
   """
   defmacro pipe_through(pipes) do
-    pipes =
-      if Combo.plug_init_mode() == :runtime and Macro.quoted_literal?(pipes) do
-        Macro.prewalk(pipes, &Utils.expand_alias(&1, __CALLER__))
-      else
-        pipes
-      end
-
-    quote do
-      if pipeline = ModuleAttribute.get(__MODULE__, :combo_routing_pipeline_plugs) do
-        raise "cannot pipe_through inside a pipeline"
-      else
-        Scope.add_pipe_through(__MODULE__, unquote(pipes))
-      end
-    end
+    Scope.add_pipe_through(pipes, __CALLER__)
   end
 
   @doc """
@@ -742,6 +686,41 @@ defmodule Combo.Router do
     quote do
       Scope.expand_module(__MODULE__, unquote(module))
     end
+  end
+
+  # Pipeline #
+
+  @doc """
+  Defines a pipeline, which is a named collection of plugs.
+
+  > Pipelines must be defined at the root of module.
+
+  ## Examples
+
+      pipeline :api do
+        plug :put_current_user
+        plug :dispatch
+      end
+
+  A scope can use this pipeline as:
+
+      scope "/" do
+        pipe_through :api
+      end
+
+  See `pipe_through/1` for more information.
+  """
+  defmacro pipeline(name, [do: block] = _do_block) do
+    Pipeline.add_pipeline(__CALLER__, name, block)
+  end
+
+  @doc """
+  Adds a plug into a pipeline.
+
+  See `pipeline/2` for more information.
+  """
+  defmacro plug(plug, opts \\ []) do
+    Pipeline.add_plug(plug, opts, __CALLER__)
   end
 
   # Route #
