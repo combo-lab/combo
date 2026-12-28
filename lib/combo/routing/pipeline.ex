@@ -149,11 +149,9 @@ defmodule Combo.Routing.Pipeline do
       # Evaluate options only after validation to avoid side effects from invalid declarations.
       opts = unquote(opts)
 
-      plugs = ModuleAttribute.get(__MODULE__, unquote(@pipeline_plugs))
-
-      ModuleAttribute.put(__MODULE__, unquote(@pipeline_plugs), [
-        {plug, opts, true} | plugs
-      ])
+      ModuleAttribute.update(__MODULE__, unquote(@pipeline_plugs), fn plugs ->
+        [{plug, opts, true} | plugs]
+      end)
     end
   end
 
