@@ -44,10 +44,8 @@ defmodule Combo.Routing.Pipeline do
 
   defp build_pipeline_def do
     quote bind_quoted: [plugs_attr: @pipeline_plugs] do
-      {conn, body} =
-        with plugs = ModuleAttribute.get(__MODULE__, plugs_attr) do
-          Plug.Builder.compile(__ENV__, plugs, init_mode: Combo.plug_init_mode())
-        end
+      plugs = ModuleAttribute.get(__MODULE__, plugs_attr)
+      {conn, body} = Plug.Builder.compile(__ENV__, plugs, init_mode: Combo.plug_init_mode())
 
       def unquote(name)(unquote(conn), _opts) do
         try do
