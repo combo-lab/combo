@@ -11,7 +11,6 @@ defmodule Combo.Routing.Pipeline do
   @doc false
   def setup(module) do
     ModuleAttribute.put(module, @pipelines, MapSet.new())
-    ModuleAttribute.put(module, @pipeline_plugs, nil)
   end
 
   @doc false
