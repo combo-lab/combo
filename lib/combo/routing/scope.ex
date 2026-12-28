@@ -1,7 +1,7 @@
 defmodule Combo.Routing.Scope do
   @moduledoc false
 
-  alias Combo.Routing.NestingStack
+  alias Combo.Routing.DeclContext
   alias Combo.Routing.Utils
   alias Combo.Utils.ModuleAttribute
 
@@ -46,14 +46,14 @@ defmodule Combo.Routing.Scope do
       end
 
     quote do
-      NestingStack.push(__MODULE__, :scope)
+      DeclContext.push(__MODULE__, :scope)
       unquote(__MODULE__).__push_scope__(__MODULE__, unquote(scope))
 
       try do
         unquote(block)
       after
         unquote(__MODULE__).__pop_scope__(__MODULE__)
-        NestingStack.pop(__MODULE__)
+        DeclContext.pop(__MODULE__)
       end
     end
   end
@@ -164,7 +164,7 @@ defmodule Combo.Routing.Scope do
 
   @doc false
   def __add_pipe_through__(module, new_pipes, caller) do
-    if not (NestingStack.current(module) == :scope) do
+    if not (DeclContext.current(module) == :scope) do
       raise CompileError,
         file: caller.file,
         line: caller.line,

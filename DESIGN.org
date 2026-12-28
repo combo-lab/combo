@@ -373,7 +373,7 @@ Routing 作为一个整体使用。声明规则和跨 DSL 的交互测试统一�
 ** 实现索引
 - [[file:lib/combo/router.ex][Combo.Router]]：用户调用的 DSL 入口。
 - [[file:lib/combo/routing/pipeline.ex][Combo.Routing.Pipeline]]：分阶段校验、收集 Plug 和生成函数。
-- [[file:lib/combo/routing/nesting_stack.ex][Combo.Routing.NestingStack]]：记录当前路由声明的嵌套位置。
+- [[file:lib/combo/routing/decl_context.ex][Combo.Routing.DeclContext]]：记录当前路由声明的嵌套位置。
 - [[file:lib/combo/routing/scope.ex][Combo.Routing.Scope]]：管理 Scope 上下文与选用的 Pipeline。
 
 * TODO

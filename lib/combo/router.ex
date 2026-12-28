@@ -245,7 +245,7 @@ defmodule Combo.Router do
   """
 
   alias Combo.Router.Helpers
-  alias Combo.Routing.{NestingStack, Scope, Pipeline, Route, Utils}
+  alias Combo.Routing.{DeclContext, Scope, Pipeline, Route, Utils}
 
   @http_methods [:get, :post, :put, :patch, :delete, :options, :connect, :trace, :head]
 
@@ -260,7 +260,7 @@ defmodule Combo.Router do
 
   defp prelude do
     quote do
-      NestingStack.setup(__MODULE__)
+      DeclContext.setup(__MODULE__)
       Scope.setup(__MODULE__)
       Pipeline.setup(__MODULE__)
       Route.setup(__MODULE__)

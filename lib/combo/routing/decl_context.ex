@@ -1,7 +1,7 @@
-defmodule Combo.Routing.NestingStack do
+defmodule Combo.Routing.DeclContext do
   @moduledoc false
 
-  @frame_attr :combo_routing_nesting_stack_frames
+  @frame_attr :combo_routing_decl_context_frames
   @valid_frames [:scope, :pipeline]
 
   def setup(module) do

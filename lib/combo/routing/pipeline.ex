@@ -1,7 +1,7 @@
 defmodule Combo.Routing.Pipeline do
   @moduledoc false
 
-  alias Combo.Routing.NestingStack
+  alias Combo.Routing.DeclContext
   alias Combo.Routing.Utils
   alias Combo.Utils.ModuleAttribute
 
@@ -26,7 +26,7 @@ defmodule Combo.Routing.Pipeline do
         :module_body_evaluation
       )
 
-      NestingStack.push(__MODULE__, :pipeline)
+      DeclContext.push(__MODULE__, :pipeline)
 
       try do
         ModuleAttribute.update(__MODULE__, unquote(@pipelines), &MapSet.put(&1, name))
@@ -36,7 +36,7 @@ defmodule Combo.Routing.Pipeline do
         unquote(build_pipeline_def())
       after
         ModuleAttribute.put(__MODULE__, unquote(@pipeline_plugs), nil)
-        NestingStack.pop(__MODULE__)
+        DeclContext.pop(__MODULE__)
       end
     end
   end
@@ -83,7 +83,7 @@ defmodule Combo.Routing.Pipeline do
 
   defp assert_pipeline_valid_evaluation_context!(env, name) do
     # Pipelines must be declared at the module root.
-    if NestingStack.current(env.module) == :root,
+    if DeclContext.current(env.module) == :root,
       do: :ok,
       else: pipeline_error!(env, name, "it must be declared at the module root")
   end
@@ -173,7 +173,7 @@ defmodule Combo.Routing.Pipeline do
 
   defp assert_plug_valid_evaluation_context!(env, plug) do
     # Plugs must be declared inside a pipeline.
-    if NestingStack.current(env.module) == :pipeline,
+    if DeclContext.current(env.module) == :pipeline,
       do: :ok,
       else: plug_error!(env, plug, "it must be declared inside a pipeline")
   end
