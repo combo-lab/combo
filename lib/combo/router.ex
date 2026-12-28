@@ -720,7 +720,7 @@ defmodule Combo.Router do
   See `pipeline/2` for more information.
   """
   defmacro plug(plug, opts \\ []) do
-    Pipeline.add_plug(plug, opts, __CALLER__)
+    Pipeline.add_plug(__CALLER__, plug, opts)
   end
 
   # Route #
